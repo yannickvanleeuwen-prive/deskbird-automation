@@ -18,7 +18,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        # -e . installs the deskbird_automation package itself (see
+        # booking.yml for why this is required, not just requirements.txt).
+        run: pip install -r requirements.txt -e .
+
+      - name: Verify package is importable
+        run: python -c "import deskbird_automation.main; print('deskbird_automation.main OK:', deskbird_automation.main.__file__)"
 
       - name: Send test e-mail
         env:

@@ -50,7 +50,16 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt
+        # -e . installs the deskbird_automation package itself (from src/, per
+        # pyproject.toml's [tool.setuptools.packages.find]); without it,
+        # `python -m deskbird_automation.main` below fails with
+        # ModuleNotFoundError, even though `pytest` works regardless (pytest
+        # adds src/ to sys.path itself, via [tool.pytest.ini_options]
+        # pythonpath, which only covers test runs).
+        run: pip install -r requirements.txt -r requirements-dev.txt -e .
+
+      - name: Verify package is importable
+        run: python -c "import deskbird_automation.main; print('deskbird_automation.main OK:', deskbird_automation.main.__file__)"
 
       - name: Run tests
         run: pytest -q
