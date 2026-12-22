@@ -1,0 +1,4 @@
+# Only for the one-time, local, interactive onboarding (setup_auth.py).
+# Never installed by the GitHub Actions booking workflows.
+-r requirements.txt
+playwright>=1.40

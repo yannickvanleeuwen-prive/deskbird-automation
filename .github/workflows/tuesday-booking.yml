@@ -1,0 +1,66 @@
+name: Tuesday desk booking
+
+on:
+  schedule:
+    # Both triggers fire every week; the app itself (via the local-weekday
+    # guard in booking_service.py) only acts on the one whose UTC offset
+    # currently matches Europe/Amsterdam, so only one of them books per week.
+    - cron: "1 23 * * 1"  # CET (winter): Tue 00:01 Europe/Amsterdam == Mon 23:01 UTC
+    - cron: "1 22 * * 1"  # CEST (summer): Tue 00:01 Europe/Amsterdam == Mon 22:01 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (no real booking is created)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tuesday-booking
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    env:
+      FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      DESKBIRD_FIREBASE_REFRESH_TOKEN: ${{ secrets.DESKBIRD_FIREBASE_REFRESH_TOKEN }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      SMTP_FROM: ${{ secrets.SMTP_FROM }}
+      SMTP_TO: ${{ secrets.SMTP_TO }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Run booking
+        run: >
+          python -m deskbird_automation.main --rule tuesday
+          ${{ github.event_name == 'workflow_dispatch' && '--ignore-weekday-guard' || '' }}
+
+      - name: Commit updated booking state
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain state/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add state/
+            git commit -m "chore: update booking state [skip ci]"
+            git push
+          else
+            echo "No state changes to commit."
+          fi
