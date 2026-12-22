@@ -1,0 +1,34 @@
+# Deskbird Automation - example personal configuration.
+#
+# Copy this file to config.yaml in the repository root and fill in your own
+# values. config.yaml is listed in .gitignore and must never be committed --
+# it is read by the booking automation at runtime, and by nothing else.
+
+# Your own local timezone. Optional; defaults to "Europe/Amsterdam" if left
+# out. Must be a name from the IANA time zone database (e.g. "Europe/Berlin",
+# "Europe/London").
+timezone: Europe/Amsterdam
+
+notifications:
+  # Where to send e-mail notifications (success, desk unavailable, auth
+  # failure, etc.). Optional: leave the whole "notifications" section out, or
+  # just this line, to disable e-mail (the app still logs every outcome).
+  # Actually sending e-mail also requires the SMTP_* GitHub Secrets to be set
+  # -- see README.md, "GitHub Secrets".
+  email: you@example.com
+
+# One entry per desk/weekday you want booked automatically. Each is booked
+# exactly one week ahead of its weekday, every time the scheduled workflow
+# runs on that weekday (see README.md, "How it works").
+bookings:
+  - weekday: tuesday       # monday | tuesday | wednesday | thursday | friday | saturday | sunday
+    zone_item_id: 1234567   # find this for your own desk -- see README.md, "Find your desk's zone_item_id"
+    start_time: "07:00"      # optional, defaults to "07:00"
+    end_time: "19:00"        # optional, defaults to "19:00"
+    label: "My desk"         # optional, used in log/e-mail text; defaults to "desk (zoneItemId <id>)"
+
+  - weekday: friday
+    zone_item_id: 7654321
+    start_time: "07:00"
+    end_time: "19:00"
+    label: "My Friday desk"

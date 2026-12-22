@@ -5,7 +5,34 @@ import responses
 
 from deskbird_automation import main as main_module
 from deskbird_automation.auth import FIREBASE_REFRESH_URL
-from deskbird_automation.scheduler import BOOKING_RULES
+from deskbird_automation.config import ConfigError
+from deskbird_automation.scheduler import BookingRule
+from datetime import time
+
+TUESDAY_ZONE_ITEM_ID = 1090573
+FRIDAY_ZONE_ITEM_ID = 1090577
+
+BOOKINGS = (
+    BookingRule(weekday=1, desk_name="Desk A", zone_item_id=TUESDAY_ZONE_ITEM_ID, start_time=time(7, 0), end_time=time(19, 0)),
+    BookingRule(weekday=4, desk_name="Desk B", zone_item_id=FRIDAY_ZONE_ITEM_ID, start_time=time(7, 0), end_time=time(19, 0)),
+)
+
+CONFIG_YAML = """
+timezone: Europe/Amsterdam
+bookings:
+  - weekday: tuesday
+    zone_item_id: 1090573
+    start_time: "07:00"
+    end_time: "19:00"
+  - weekday: friday
+    zone_item_id: 1090577
+    start_time: "07:00"
+    end_time: "19:00"
+"""
+
+
+def _write_config(tmp_path, content=CONFIG_YAML):
+    (tmp_path / "config.yaml").write_text(content, encoding="utf-8")
 
 
 def test_parse_args_default_is_all():
@@ -13,17 +40,23 @@ def test_parse_args_default_is_all():
     assert args.rule == "all"
 
 
-def test_parse_args_rejects_unknown_rule():
-    with pytest.raises(SystemExit):
-        main_module.parse_args(["--rule", "wednesday"])
+def test_selected_rules_all_returns_every_booking():
+    assert main_module.selected_rules("all", BOOKINGS) == list(BOOKINGS)
 
 
-def test_selected_rules_all_returns_both():
-    assert main_module.selected_rules("all") == list(BOOKING_RULES)
+def test_selected_rules_matches_by_weekday_name():
+    assert main_module.selected_rules("tuesday", BOOKINGS) == [BOOKINGS[0]]
+    assert main_module.selected_rules("Friday", BOOKINGS) == [BOOKINGS[1]]
 
 
-def test_selected_rules_tuesday_only():
-    assert main_module.selected_rules("tuesday") == [BOOKING_RULES[0]]
+def test_selected_rules_rejects_unknown_weekday_name():
+    with pytest.raises(ConfigError, match="Unknown --rule value"):
+        main_module.selected_rules("someday", BOOKINGS)
+
+
+def test_selected_rules_rejects_weekday_not_in_config():
+    with pytest.raises(ConfigError, match="No booking configured"):
+        main_module.selected_rules("monday", BOOKINGS)
 
 
 def _set_base_env(monkeypatch, **overrides):
@@ -37,8 +70,18 @@ def _set_base_env(monkeypatch, **overrides):
         monkeypatch.setenv(key, value)
 
 
-def test_main_returns_1_when_required_config_missing(monkeypatch, tmp_path):
+def test_main_returns_1_when_config_yaml_missing(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    _set_base_env(monkeypatch)
+
+    exit_code = main_module.main(["--rule", "tuesday"])
+
+    assert exit_code == 1
+
+
+def test_main_returns_1_when_required_secrets_missing(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_config(tmp_path)
     monkeypatch.delenv("FIREBASE_API_KEY", raising=False)
     monkeypatch.delenv("DESKBIRD_FIREBASE_REFRESH_TOKEN", raising=False)
 
@@ -47,11 +90,22 @@ def test_main_returns_1_when_required_config_missing(monkeypatch, tmp_path):
     assert exit_code == 1
 
 
+def test_main_returns_1_for_rule_not_in_config(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    _write_config(tmp_path)
+    _set_base_env(monkeypatch)
+
+    exit_code = main_module.main(["--rule", "monday"])
+
+    assert exit_code == 1
+
+
 def test_main_dry_run_end_to_end(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    _write_config(tmp_path)
     _set_base_env(monkeypatch, DRY_RUN="true")
 
-    exit_code = main_module.main(["--rule", "tuesday", "--ignore-weekday-guard"])
+    exit_code = main_module.main(["--rule", "tuesday", "--ignore-schedule-guard"])
 
     assert exit_code == 0
     assert not (tmp_path / "state" / "bookings.json").exists() or json.loads(
@@ -62,6 +116,7 @@ def test_main_dry_run_end_to_end(monkeypatch, tmp_path):
 @responses.activate
 def test_main_real_booking_end_to_end_marks_state(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    _write_config(tmp_path)
     _set_base_env(monkeypatch, DRY_RUN="false")
 
     responses.add(
@@ -80,13 +135,13 @@ def test_main_real_booking_end_to_end_marks_state(monkeypatch, tmp_path):
         "https://api.deskbird.com/v1.2/bookings",
         json={
             "successfulBookings": [
-                {"zoneItemId": BOOKING_RULES[0].zone_item_id, "status": "accepted", "id": "booking-1"}
+                {"zoneItemId": TUESDAY_ZONE_ITEM_ID, "status": "accepted", "id": "booking-1"}
             ]
         },
         status=200,
     )
 
-    exit_code = main_module.main(["--rule", "tuesday", "--ignore-weekday-guard"])
+    exit_code = main_module.main(["--rule", "tuesday", "--ignore-schedule-guard"])
 
     assert exit_code == 0
     state = json.loads((tmp_path / "state" / "bookings.json").read_text())
@@ -96,6 +151,7 @@ def test_main_real_booking_end_to_end_marks_state(monkeypatch, tmp_path):
 @responses.activate
 def test_main_desk_unavailable_returns_1(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    _write_config(tmp_path)
     _set_base_env(monkeypatch, DRY_RUN="false")
 
     responses.add(
@@ -116,6 +172,33 @@ def test_main_desk_unavailable_returns_1(monkeypatch, tmp_path):
         status=200,
     )
 
-    exit_code = main_module.main(["--rule", "tuesday", "--ignore-weekday-guard"])
+    exit_code = main_module.main(["--rule", "tuesday", "--ignore-schedule-guard"])
 
     assert exit_code == 1
+
+
+def test_main_uses_notification_email_from_config_yaml(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config_with_email = CONFIG_YAML + "\nnotifications:\n  email: colleague@example.com\n"
+    _write_config(tmp_path, config_with_email)
+    _set_base_env(
+        monkeypatch,
+        DRY_RUN="true",
+        SMTP_HOST="smtp.example.com",
+        SMTP_FROM="bot@example.com",
+        SMTP_TO="env-default@example.com",
+    )
+
+    captured = {}
+    original_init = main_module.Notifier.__init__
+
+    def capture_init(self, smtp_config):
+        captured["to_address"] = smtp_config.to_address
+        original_init(self, smtp_config)
+
+    monkeypatch.setattr(main_module.Notifier, "__init__", capture_init)
+
+    exit_code = main_module.main(["--rule", "tuesday", "--ignore-schedule-guard"])
+
+    assert exit_code == 0
+    assert captured["to_address"] == "colleague@example.com"

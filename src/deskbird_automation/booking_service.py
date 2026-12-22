@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from .auth import AuthenticationError, FirebaseAuthClient
 from .config import Config
@@ -21,7 +22,7 @@ from .deskbird_client import (
     DeskbirdClient,
 )
 from .notifications import Notifier
-from .scheduler import TIMEZONE, BookingRule, compute_booking_window
+from .scheduler import BookingRule, compute_booking_window, is_within_run_window
 from .state import StateStore
 
 logger = logging.getLogger(__name__)
@@ -44,43 +45,62 @@ class BookingService:
         deskbird_client: DeskbirdClient,
         state_store: StateStore,
         notifier: Notifier,
+        tz: ZoneInfo,
         now: Optional[datetime] = None,
         backoff_base_seconds: float = 1.0,
         enforce_local_weekday: bool = True,
+        enforce_run_time_window: bool = True,
     ) -> None:
         self._config = config
         self._auth_client = auth_client
         self._deskbird_client = deskbird_client
         self._state_store = state_store
         self._notifier = notifier
+        self._tz = tz
         self._now = now or datetime.now(timezone.utc)
         self._backoff_base_seconds = backoff_base_seconds
         self._enforce_local_weekday = enforce_local_weekday
+        self._enforce_run_time_window = enforce_run_time_window
 
     def run(self, rule: BookingRule) -> BookingOutcome:
-        window = compute_booking_window(rule, self._now)
+        window = compute_booking_window(rule, self._now, self._tz)
+        local_now = self._now.astimezone(self._tz)
 
-        if self._enforce_local_weekday:
-            local_now = self._now.astimezone(TIMEZONE)
-            if local_now.weekday() != rule.weekday:
-                # GitHub Actions cron runs in UTC, so each rule is scheduled with two
-                # triggers (CET and CEST) to hit 00:01 Europe/Amsterdam year-round.
-                # Whichever trigger fires on the "wrong" local weekday for the current
-                # season is a no-op here; the correctly-timed trigger does the booking.
-                logger.info(
-                    "Skipping %s: local Europe/Amsterdam time %s falls on weekday %s, "
-                    "not the expected %s (likely the other DST cron trigger)",
-                    rule.desk_name,
-                    local_now.isoformat(),
-                    local_now.weekday(),
-                    rule.weekday,
-                )
-                return BookingOutcome(
-                    rule=rule,
-                    reservation_date=window.reservation_date,
-                    status="skipped_wrong_window",
-                    detail="Local weekday did not match the rule; the other DST cron trigger handles this run.",
-                )
+        if self._enforce_local_weekday and local_now.weekday() != rule.weekday:
+            # The scheduled workflow fires daily (two UTC triggers, covering CET
+            # and CEST), so most days of the week are a no-op for any given rule
+            # anyway; this guard also filters out the "wrong season" trigger
+            # whenever it happens to land on a different local calendar day.
+            logger.info(
+                "Skipping %s: local time %s falls on weekday %s, not the expected %s",
+                rule.desk_name,
+                local_now.isoformat(),
+                local_now.weekday(),
+                rule.weekday,
+            )
+            return BookingOutcome(
+                rule=rule,
+                reservation_date=window.reservation_date,
+                status="skipped_wrong_window",
+                detail="Local weekday did not match the rule; the other DST cron trigger handles this run.",
+            )
+
+        if self._enforce_run_time_window and not is_within_run_window(local_now):
+            # Unlike the weekday guard above, this catches the case where the
+            # "wrong season" trigger lands on the *same* local calendar day
+            # (always exactly 60 minutes off) -- which happens for every rule,
+            # every day, in summer.
+            logger.info(
+                "Skipping %s: local time %s is not within the scheduled run window",
+                rule.desk_name,
+                local_now.isoformat(),
+            )
+            return BookingOutcome(
+                rule=rule,
+                reservation_date=window.reservation_date,
+                status="skipped_outside_schedule_window",
+                detail="Local time was not close enough to the scheduled run time; the other DST cron trigger handles this run.",
+            )
 
         if self._state_store.is_already_booked(rule.desk_name, window.reservation_date):
             logger.info(
@@ -95,10 +115,12 @@ class BookingService:
 
         if self._config.dry_run:
             logger.info(
-                "DRY_RUN active: would book %s (zoneItemId=%s) for %s 07:00-19:00",
+                "DRY_RUN active: would book %s (zoneItemId=%s) for %s %s-%s",
                 rule.desk_name,
                 rule.zone_item_id,
                 window.reservation_date,
+                rule.start_time.isoformat(timespec="minutes"),
+                rule.end_time.isoformat(timespec="minutes"),
             )
             return BookingOutcome(
                 rule=rule,

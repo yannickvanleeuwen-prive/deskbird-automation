@@ -1,5 +1,6 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -12,9 +13,12 @@ from deskbird_automation.deskbird_client import (
     DeskbirdAuthError,
     DeskbirdBookingRejected,
 )
-from deskbird_automation.scheduler import BOOKING_RULES, TIMEZONE
+from deskbird_automation.scheduler import BookingRule
 
-RULE = BOOKING_RULES[0]  # Tuesday
+TIMEZONE = ZoneInfo("Europe/Amsterdam")
+RULE = BookingRule(
+    weekday=1, desk_name="Desk A", zone_item_id=1090573, start_time=time(7, 0), end_time=time(19, 0)
+)
 NOW = datetime(2026, 1, 6, 0, 1, tzinfo=TIMEZONE)
 EXPECTED_RESERVATION_DATE = date(2026, 1, 13)
 
@@ -34,7 +38,7 @@ def _token_set(refresh_token="token") -> TokenSet:
     return TokenSet(id_token="id-token", refresh_token=refresh_token, user_id="u1", expires_in_seconds=3600)
 
 
-def _service(config, auth_client=None, deskbird_client=None, state_store=None, notifier=None):
+def _service(config, auth_client=None, deskbird_client=None, state_store=None, notifier=None, **kwargs):
     auth_client = auth_client or MagicMock()
     auth_client.get_id_token.return_value = _token_set()
     auth_client.refresh_token_rotated = False
@@ -44,14 +48,16 @@ def _service(config, auth_client=None, deskbird_client=None, state_store=None, n
     state_store.is_already_booked.return_value = False
     notifier = notifier or MagicMock()
 
+    defaults = dict(now=NOW, backoff_base_seconds=0, tz=TIMEZONE)
+    defaults.update(kwargs)
+
     service = BookingService(
         config=config,
         auth_client=auth_client,
         deskbird_client=deskbird_client,
         state_store=state_store,
         notifier=notifier,
-        now=NOW,
-        backoff_base_seconds=0,
+        **defaults,
     )
     return service, auth_client, deskbird_client, state_store, notifier
 
@@ -167,21 +173,8 @@ def test_auth_error_twice_raises_and_notifies():
 def test_wrong_local_weekday_is_skipped_when_guard_enabled():
     config = _config()
     wrong_day_now = datetime(2026, 1, 5, 23, 1, tzinfo=TIMEZONE)  # Monday 23:01 local
-    auth_client = MagicMock()
-    deskbird_client = MagicMock()
-    state_store = MagicMock()
-    state_store.is_already_booked.return_value = False
-    notifier = MagicMock()
-
-    service = BookingService(
-        config=config,
-        auth_client=auth_client,
-        deskbird_client=deskbird_client,
-        state_store=state_store,
-        notifier=notifier,
-        now=wrong_day_now,
-        backoff_base_seconds=0,
-        enforce_local_weekday=True,
+    service, auth_client, deskbird_client, state_store, notifier = _service(
+        config, now=wrong_day_now, enforce_local_weekday=True
     )
 
     outcome = service.run(RULE)
@@ -194,22 +187,48 @@ def test_wrong_local_weekday_is_skipped_when_guard_enabled():
 def test_wrong_local_weekday_is_allowed_when_guard_disabled():
     config = _config(DRY_RUN="true")
     wrong_day_now = datetime(2026, 1, 5, 23, 1, tzinfo=TIMEZONE)  # Monday 23:01 local
-    auth_client = MagicMock()
-    deskbird_client = MagicMock()
-    state_store = MagicMock()
-    state_store.is_already_booked.return_value = False
-    notifier = MagicMock()
-
-    service = BookingService(
-        config=config,
-        auth_client=auth_client,
-        deskbird_client=deskbird_client,
-        state_store=state_store,
-        notifier=notifier,
-        now=wrong_day_now,
-        backoff_base_seconds=0,
-        enforce_local_weekday=False,
+    service, auth_client, deskbird_client, state_store, notifier = _service(
+        config, now=wrong_day_now, enforce_local_weekday=False, enforce_run_time_window=False
     )
+
+    outcome = service.run(RULE)
+
+    assert outcome.status == "dry_run"
+
+
+def test_outside_schedule_window_is_skipped_when_guard_enabled():
+    # Correct weekday (Tuesday), but local time is the "other" DST trigger,
+    # exactly 60 minutes off -- the summer case, where the weekday guard alone
+    # would not catch it.
+    wrong_hour_now = datetime(2026, 1, 6, 1, 1, tzinfo=TIMEZONE)
+    config = _config()
+    service, auth_client, deskbird_client, state_store, notifier = _service(
+        config, now=wrong_hour_now, enforce_run_time_window=True
+    )
+
+    outcome = service.run(RULE)
+
+    assert outcome.status == "skipped_outside_schedule_window"
+    deskbird_client.create_booking.assert_not_called()
+    state_store.is_already_booked.assert_not_called()
+
+
+def test_outside_schedule_window_is_allowed_when_guard_disabled():
+    wrong_hour_now = datetime(2026, 1, 6, 1, 1, tzinfo=TIMEZONE)
+    config = _config(DRY_RUN="true")
+    service, auth_client, deskbird_client, state_store, notifier = _service(
+        config, now=wrong_hour_now, enforce_run_time_window=False
+    )
+
+    outcome = service.run(RULE)
+
+    assert outcome.status == "dry_run"
+
+
+def test_slightly_late_run_still_within_tolerance_proceeds():
+    slightly_late_now = datetime(2026, 1, 6, 0, 40, tzinfo=TIMEZONE)  # 39 min of Actions delay
+    config = _config(DRY_RUN="true")
+    service, auth_client, deskbird_client, state_store, notifier = _service(config, now=slightly_late_now)
 
     outcome = service.run(RULE)
 

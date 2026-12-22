@@ -1,0 +1,103 @@
+name: Desk booking
+
+on:
+  schedule:
+    # Fires every day; the app itself decides whether today matches anything
+    # configured in config.yaml (local-weekday guard) and whether this is the
+    # correctly-timed trigger for the current season (run-time-window guard;
+    # see booking_service.py / scheduler.py). Two triggers cover CET/CEST so
+    # one of them is always ~00:01 Europe/Amsterdam, year-round.
+    - cron: "1 23 * * *"  # CET (winter): 00:01 Europe/Amsterdam == 23:01 UTC
+    - cron: "1 22 * * *"  # CEST (summer): 00:01 Europe/Amsterdam == 22:01 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (no real booking is created)"
+        type: boolean
+        default: true
+      rule:
+        description: "Which configured booking(s) to run: a weekday name (e.g. 'tuesday'), or 'all'"
+        type: string
+        default: "all"
+
+permissions:
+  contents: write
+
+concurrency:
+  # A single group for the whole workflow: two runs (e.g. both daily cron
+  # triggers, or a manual run landing mid-schedule) are queued rather than
+  # run in parallel, so they can never race on committing state/bookings.json.
+  group: booking
+  cancel-in-progress: false
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    env:
+      FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+      DESKBIRD_FIREBASE_REFRESH_TOKEN: ${{ secrets.DESKBIRD_FIREBASE_REFRESH_TOKEN }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      SMTP_FROM: ${{ secrets.SMTP_FROM }}
+      SMTP_TO: ${{ secrets.SMTP_TO }}
+      # Safe by default: a fork that never set the DRY_RUN repository variable
+      # stays in dry-run on every scheduled run, even though the schedule
+      # itself is already enabled. Real bookings require an explicit opt-in:
+      # Settings -> Secrets and variables -> Actions -> Variables -> New
+      # repository variable, name DRY_RUN, value false.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || (vars.DRY_RUN || 'true') }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -q
+
+      # config.yaml itself is never committed (see .gitignore / README "GitHub
+      # Secrets"). Each fork owner pastes their own local config.yaml's full
+      # content into the BOOKING_CONFIG_YAML secret instead; this step writes
+      # it to a temporary config.yaml here, only for the duration of this run.
+      # The value is only ever read through an env var (never a CLI argument
+      # or an echoed command) and this step prints nothing from it.
+      - name: Write configuration from secret
+        env:
+          BOOKING_CONFIG_YAML: ${{ secrets.BOOKING_CONFIG_YAML }}
+        run: |
+          if [ -z "$BOOKING_CONFIG_YAML" ]; then
+            echo "::error::The BOOKING_CONFIG_YAML secret is not set. See README.md, 'GitHub Secrets'."
+            exit 1
+          fi
+          printf '%s' "$BOOKING_CONFIG_YAML" > config.yaml
+
+      - name: Run booking
+        run: >
+          python -m deskbird_automation.main
+          --rule "${{ github.event_name == 'workflow_dispatch' && inputs.rule || 'all' }}"
+          ${{ github.event_name == 'workflow_dispatch' && '--ignore-schedule-guard' || '' }}
+
+      - name: Remove temporary configuration
+        # Always runs, even if "Run booking" (or an earlier step) failed, so
+        # the secret's content is never left behind in the runner's workspace.
+        if: always()
+        run: rm -f config.yaml
+
+      - name: Commit updated booking state
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain state/)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add state/
+            git commit -m "chore: update booking state [skip ci]"
+            git push
+          else
+            echo "No state changes to commit."
+          fi

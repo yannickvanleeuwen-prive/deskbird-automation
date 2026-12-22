@@ -1,15 +1,19 @@
 """CLI entrypoint for the Deskbird booking automation.
 
 Usage:
-    python -m deskbird_automation.main --rule tuesday
-    python -m deskbird_automation.main --rule friday
-    python -m deskbird_automation.main --rule all        # workflow_dispatch
+    python -m deskbird_automation.main --rule tuesday   # only the configured Tuesday rule(s)
+    python -m deskbird_automation.main --rule all        # every rule in config.yaml (default)
 
-Exit code is 0 when every selected rule resulted in "booked", "dry_run" or
-"skipped_already_booked"; 1 if any rule failed or the desk was unavailable
-(an email notification has already been sent in both of those cases; the
-non-zero exit code additionally surfaces the problem in the GitHub Actions
-run itself).
+Which desks, weekdays and times are booked comes entirely from `config.yaml`
+(see `config.example.yaml`); this module has no desk IDs or schedule of its
+own.
+
+Exit code is 0 when every selected rule resulted in "booked", "dry_run",
+"skipped_already_booked", "skipped_wrong_window" or
+"skipped_outside_schedule_window"; 1 if any rule failed, the desk was
+unavailable, or configuration itself was invalid (an email notification has
+already been sent for booking-level failures; the non-zero exit code
+additionally surfaces the problem in the GitHub Actions run itself).
 """
 
 from __future__ import annotations
@@ -17,52 +21,66 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
 from .auth import FirebaseAuthClient
 from .booking_service import BookingOutcome, BookingService
-from .config import Config, ConfigError
+from .config import DEFAULT_CONFIG_PATH, WEEKDAY_NAMES, AppConfig, Config, ConfigError
 from .deskbird_client import DeskbirdClient
 from .notifications import Notifier
-from .scheduler import BOOKING_RULES
+from .scheduler import BookingRule
 from .state import DEFAULT_STATE_PATH, StateStore
 
 logger = logging.getLogger(__name__)
 
-RULES_BY_NAME = {
-    "tuesday": BOOKING_RULES[0],
-    "friday": BOOKING_RULES[1],
+OK_STATUSES = {
+    "booked",
+    "dry_run",
+    "skipped_already_booked",
+    "skipped_wrong_window",
+    "skipped_outside_schedule_window",
 }
-
-OK_STATUSES = {"booked", "dry_run", "skipped_already_booked", "skipped_wrong_window"}
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Deskbird desk booking automation")
     parser.add_argument(
         "--rule",
-        choices=["tuesday", "friday", "all"],
         default="all",
-        help="Which booking rule(s) to run (default: all)",
+        help=(
+            "Which configured booking(s) to run: a weekday name from config.yaml "
+            "(e.g. 'tuesday'), or 'all' for every configured booking (default: all)"
+        ),
     )
     parser.add_argument(
-        "--ignore-weekday-guard",
+        "--ignore-schedule-guard",
         action="store_true",
         help=(
-            "Run even if the current Europe/Amsterdam weekday does not match the rule. "
-            "The scheduled workflows rely on this guard to avoid a duplicate run from the "
-            "two DST-covering cron triggers; manual workflow_dispatch runs disable it."
+            "Run even if the current local weekday/time does not match the rule's "
+            "expected scheduled moment. The daily scheduled workflow relies on this "
+            "guard so only the correctly-timed cron trigger proceeds; workflow_dispatch "
+            "passes this flag to allow a manual run on any day or time."
         ),
     )
     return parser.parse_args(argv)
 
 
-def selected_rules(rule_arg: str):
+def selected_rules(rule_arg: str, bookings: tuple[BookingRule, ...]) -> list[BookingRule]:
     if rule_arg == "all":
-        return list(BOOKING_RULES)
-    return [RULES_BY_NAME[rule_arg]]
+        return list(bookings)
+
+    weekday = WEEKDAY_NAMES.get(rule_arg.strip().lower())
+    if weekday is None:
+        raise ConfigError(
+            f"Unknown --rule value {rule_arg!r}; expected 'all' or one of: {', '.join(WEEKDAY_NAMES)}"
+        )
+    matching = [rule for rule in bookings if rule.weekday == weekday]
+    if not matching:
+        raise ConfigError(f"No booking configured for weekday {rule_arg!r} in config.yaml")
+    return matching
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -75,10 +93,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
 
     try:
+        app_config = AppConfig.from_yaml(DEFAULT_CONFIG_PATH)
         config = Config.from_env()
+        rules = selected_rules(args.rule, app_config.bookings)
     except ConfigError as exc:
         logger.error("Configuration error: %s", exc)
         return 1
+
+    if app_config.notification_email:
+        config = replace(config, smtp=replace(config.smtp, to_address=app_config.notification_email))
 
     now = datetime.now(timezone.utc)
     auth_client = FirebaseAuthClient(
@@ -95,8 +118,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if not config.smtp.configured:
         logger.warning(
-            "SMTP is not configured (SMTP_HOST/SMTP_FROM/SMTP_TO missing); "
-            "notifications will be logged only, not emailed."
+            "SMTP is not configured (SMTP_HOST/SMTP_FROM missing, or no notification "
+            "e-mail in config.yaml); notifications will be logged only, not emailed."
         )
     if config.dry_run:
         logger.info("DRY_RUN=true: no real bookings will be created this run.")
@@ -107,12 +130,14 @@ def main(argv: list[str] | None = None) -> int:
         deskbird_client=deskbird_client,
         state_store=state_store,
         notifier=notifier,
+        tz=app_config.timezone,
         now=now,
-        enforce_local_weekday=not args.ignore_weekday_guard,
+        enforce_local_weekday=not args.ignore_schedule_guard,
+        enforce_run_time_window=not args.ignore_schedule_guard,
     )
 
     outcomes: list[BookingOutcome] = []
-    for rule in selected_rules(args.rule):
+    for rule in rules:
         outcome = service.run(rule)
         outcomes.append(outcome)
         logger.info(

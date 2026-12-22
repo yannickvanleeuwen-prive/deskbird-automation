@@ -11,6 +11,9 @@ dist/
 .env.*
 !.env.example
 
+config.yaml
+!config.example.yaml
+
 *.har
 
 .deskbird_state/
