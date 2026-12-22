@@ -60,6 +60,33 @@ def test_smtp_configured_requires_host_from_and_to():
     assert config.smtp.port == 587
 
 
+def test_smtp_use_tls_defaults_to_true():
+    config = Config.from_env(_base_env())
+    assert config.smtp.use_tls is True
+
+
+def test_smtp_use_tls_can_be_disabled():
+    config = Config.from_env(_base_env(SMTP_USE_TLS="false"))
+    assert config.smtp.use_tls is False
+
+
+def test_gmail_style_smtp_env_is_parsed_correctly():
+    env = _base_env(
+        SMTP_HOST="smtp.gmail.com",
+        SMTP_PORT="587",
+        SMTP_USERNAME="me@gmail.com",
+        SMTP_PASSWORD="an-app-password",
+        SMTP_FROM="me@gmail.com",
+        SMTP_TO="me@gmail.com",
+        SMTP_USE_TLS="true",
+    )
+    config = Config.from_env(env)
+    assert config.smtp.configured is True
+    assert config.smtp.host == "smtp.gmail.com"
+    assert config.smtp.port == 587
+    assert config.smtp.use_tls is True
+
+
 def test_base_url_trailing_slash_is_stripped():
     config = Config.from_env(_base_env(DESKBIRD_API_BASE_URL="https://api.deskbird.com/"))
     assert config.deskbird_api_base_url == "https://api.deskbird.com"
@@ -203,3 +230,25 @@ def test_app_config_never_falls_back_to_a_default_desk(tmp_path):
     IDs (1090573 / 1090577) when config.yaml is missing or invalid."""
     with pytest.raises(ConfigError):
         AppConfig.from_yaml(tmp_path / "config.yaml")
+
+
+def test_smtp_config_from_env_standalone_does_not_require_firebase():
+    from deskbird_automation.config import SmtpConfig
+
+    env = {
+        "SMTP_HOST": "smtp.gmail.com",
+        "SMTP_FROM": "me@gmail.com",
+        "SMTP_TO": "me@gmail.com",
+    }
+    smtp = SmtpConfig.from_env(env)
+    assert smtp.configured is True
+    assert smtp.host == "smtp.gmail.com"
+
+
+def test_smtp_config_from_env_defaults_when_empty():
+    from deskbird_automation.config import SmtpConfig
+
+    smtp = SmtpConfig.from_env({})
+    assert smtp.configured is False
+    assert smtp.port == 587
+    assert smtp.use_tls is True

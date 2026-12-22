@@ -1,4 +1,6 @@
 import json
+import smtplib
+from unittest.mock import MagicMock
 
 import pytest
 import responses
@@ -202,3 +204,50 @@ def test_main_uses_notification_email_from_config_yaml(monkeypatch, tmp_path):
 
     assert exit_code == 0
     assert captured["to_address"] == "colleague@example.com"
+
+
+def test_test_email_returns_1_when_smtp_not_configured(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for key in ("SMTP_HOST", "SMTP_FROM", "SMTP_TO", "FIREBASE_API_KEY", "DESKBIRD_FIREBASE_REFRESH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+
+    exit_code = main_module.main(["--test-email"])
+
+    assert exit_code == 1
+
+
+@responses.activate
+def test_test_email_succeeds_without_firebase_or_config_yaml(monkeypatch, tmp_path):
+    # No config.yaml, no FIREBASE_* secrets: --test-email must not need either.
+    monkeypatch.chdir(tmp_path)
+    for key in ("FIREBASE_API_KEY", "DESKBIRD_FIREBASE_REFRESH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_FROM", "bot@example.com")
+    monkeypatch.setenv("SMTP_TO", "me@example.com")
+
+    mock_server = MagicMock()
+    mock_server.__enter__.return_value = mock_server
+    monkeypatch.setattr(smtplib, "SMTP", MagicMock(return_value=mock_server))
+
+    # `responses` with no registered mocks: any Deskbird/Firebase HTTP call
+    # made via `requests` would raise ConnectionError here, proving none happened.
+    exit_code = main_module.main(["--test-email"])
+
+    assert exit_code == 0
+    sent_message = mock_server.send_message.call_args[0][0]
+    assert sent_message["Subject"] == "Deskbird Automation - Test e-mail"
+    assert sent_message["To"] == "me@example.com"
+
+
+def test_test_email_returns_1_when_send_fails(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("SMTP_FROM", "bot@example.com")
+    monkeypatch.setenv("SMTP_TO", "me@example.com")
+
+    monkeypatch.setattr(smtplib, "SMTP", MagicMock(side_effect=OSError("connection refused")))
+
+    exit_code = main_module.main(["--test-email"])
+
+    assert exit_code == 1

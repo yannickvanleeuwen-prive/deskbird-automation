@@ -68,11 +68,31 @@ class SmtpConfig:
     password: str
     from_address: str
     to_address: str
+    use_tls: bool = True
 
     @property
     def configured(self) -> bool:
         """True when enough SMTP settings are present to attempt sending mail."""
         return bool(self.host and self.from_address and self.to_address)
+
+    @classmethod
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "SmtpConfig":
+        """Build SMTP settings from the environment alone.
+
+        Unlike `Config.from_env`, this never requires Firebase/Deskbird
+        settings -- used by `--test-email`, which only needs to reach an SMTP
+        server, not Deskbird.
+        """
+        env = env if env is not None else os.environ
+        return cls(
+            host=env.get("SMTP_HOST", "").strip(),
+            port=_get_int(env.get("SMTP_PORT"), 587),
+            username=env.get("SMTP_USERNAME", "").strip(),
+            password=env.get("SMTP_PASSWORD", "").strip(),
+            from_address=env.get("SMTP_FROM", "").strip(),
+            to_address=env.get("SMTP_TO", "").strip(),
+            use_tls=_get_bool(env.get("SMTP_USE_TLS"), True),
+        )
 
 
 @dataclass(frozen=True)
@@ -97,14 +117,7 @@ class Config:
         if not firebase_refresh_token:
             raise ConfigError("DESKBIRD_FIREBASE_REFRESH_TOKEN is required")
 
-        smtp = SmtpConfig(
-            host=env.get("SMTP_HOST", "").strip(),
-            port=_get_int(env.get("SMTP_PORT"), 587),
-            username=env.get("SMTP_USERNAME", "").strip(),
-            password=env.get("SMTP_PASSWORD", "").strip(),
-            from_address=env.get("SMTP_FROM", "").strip(),
-            to_address=env.get("SMTP_TO", "").strip(),
-        )
+        smtp = SmtpConfig.from_env(env)
 
         return cls(
             firebase_api_key=firebase_api_key,

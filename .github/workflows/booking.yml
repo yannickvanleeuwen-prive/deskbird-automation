@@ -36,12 +36,6 @@ jobs:
     env:
       FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
       DESKBIRD_FIREBASE_REFRESH_TOKEN: ${{ secrets.DESKBIRD_FIREBASE_REFRESH_TOKEN }}
-      SMTP_HOST: ${{ secrets.SMTP_HOST }}
-      SMTP_PORT: ${{ secrets.SMTP_PORT }}
-      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-      SMTP_FROM: ${{ secrets.SMTP_FROM }}
-      SMTP_TO: ${{ secrets.SMTP_TO }}
       # Safe by default: a fork that never set the DRY_RUN repository variable
       # stays in dry-run on every scheduled run, even though the schedule
       # itself is already enabled. Real bookings require an explicit opt-in:
@@ -78,6 +72,19 @@ jobs:
           printf '%s' "$BOOKING_CONFIG_YAML" > config.yaml
 
       - name: Run booking
+        env:
+          # SMTP secrets are scoped to this step only, since this is the only
+          # step that sends notification e-mails. SMTP is optional: when these
+          # are unset, Notifier logs notifications instead of emailing them
+          # (see notifications.py). SMTP_TO is a fallback; config.yaml's
+          # notifications.email, when set, takes priority (see main.py).
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+          SMTP_USE_TLS: ${{ secrets.SMTP_USE_TLS }}
         run: >
           python -m deskbird_automation.main
           --rule "${{ github.event_name == 'workflow_dispatch' && inputs.rule || 'all' }}"

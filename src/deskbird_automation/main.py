@@ -3,6 +3,7 @@
 Usage:
     python -m deskbird_automation.main --rule tuesday   # only the configured Tuesday rule(s)
     python -m deskbird_automation.main --rule all        # every rule in config.yaml (default)
+    python -m deskbird_automation.main --test-email      # send a standalone SMTP test e-mail
 
 Which desks, weekdays and times are booked comes entirely from `config.yaml`
 (see `config.example.yaml`); this module has no desk IDs or schedule of its
@@ -23,12 +24,13 @@ import logging
 import sys
 from dataclasses import replace
 from datetime import datetime, timezone
+from typing import Mapping, Optional
 
 from dotenv import load_dotenv
 
 from .auth import FirebaseAuthClient
 from .booking_service import BookingOutcome, BookingService
-from .config import DEFAULT_CONFIG_PATH, WEEKDAY_NAMES, AppConfig, Config, ConfigError
+from .config import DEFAULT_CONFIG_PATH, WEEKDAY_NAMES, AppConfig, Config, ConfigError, SmtpConfig
 from .deskbird_client import DeskbirdClient
 from .notifications import Notifier
 from .scheduler import BookingRule
@@ -65,7 +67,41 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "passes this flag to allow a manual run on any day or time."
         ),
     )
+    parser.add_argument(
+        "--test-email",
+        action="store_true",
+        help=(
+            "Send a standalone test e-mail using the existing SMTP_* environment "
+            "configuration, to SMTP_TO, then exit. Makes no Deskbird API calls or "
+            "bookings, and does not read config.yaml."
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def run_test_email(env: Optional[Mapping[str, str]] = None) -> int:
+    """Send a standalone SMTP test e-mail and return a process exit code.
+
+    Deliberately independent of `Config.from_env`/`AppConfig.from_yaml`: a
+    test-email run needs only SMTP settings, not Firebase credentials or
+    config.yaml, so it works even before the rest of the app is configured.
+    """
+    smtp = SmtpConfig.from_env(env)
+    if not smtp.configured:
+        logger.error(
+            "SMTP is not configured (SMTP_HOST, SMTP_FROM and SMTP_TO are all "
+            "required); cannot send a test e-mail. See README.md, "
+            "'E-mailnotificaties configureren'."
+        )
+        return 1
+
+    notifier = Notifier(smtp_config=smtp)
+    if notifier.send_test_email():
+        logger.info("Test e-mail succesvol verzonden naar %s.", smtp.to_address)
+        return 0
+
+    logger.error("Versturen van de testmail is mislukt; zie de foutmelding hierboven.")
+    return 1
 
 
 def selected_rules(rule_arg: str, bookings: tuple[BookingRule, ...]) -> list[BookingRule]:
@@ -91,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
 
     args = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.test_email:
+        return run_test_email()
 
     try:
         app_config = AppConfig.from_yaml(DEFAULT_CONFIG_PATH)

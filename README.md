@@ -220,19 +220,110 @@ elke keer dat je `config.yaml` lokaal aanpast (zie
 [§15](#15-hoe-wijzig-je-werkdagen-bureaus-en-tijden)), werk je deze secret op
 dezelfde manier opnieuw bij.
 
-Optioneel, alleen als je e-mailnotificaties wilt:
+E-mailnotificaties zijn optioneel en vereisen een aparte reeks secrets — zie
+de volgende sectie, **E-mailnotificaties configureren**.
 
-| Secret | Inhoud |
-|---|---|
-| `SMTP_HOST` | SMTP-server |
-| `SMTP_PORT` | meestal `587` |
-| `SMTP_USERNAME` | SMTP-gebruikersnaam |
-| `SMTP_PASSWORD` | SMTP-wachtwoord |
-| `SMTP_FROM` | afzenderadres |
-| `SMTP_TO` | ontvangeradres — **alleen nodig als je dit niet al in `config.yaml`'s `notifications.email` hebt gezet** (die waarde heeft voorrang) |
+## E-mailnotificaties configureren
 
-Zonder SMTP-secrets werkt alles nog steeds — er wordt dan alleen niet gemaild,
-enkel gelogd.
+De automatisering kan na elke run een e-mail sturen: bij een succesvolle
+boeking, een niet-beschikbaar bureau, een authenticatiefout, een API-storing,
+of wanneer Firebase een nieuwe refresh token afgeeft (zie
+[`notifications.py`](src/deskbird_automation/notifications.py)). Dit is
+volledig optioneel: zonder SMTP-configuratie werkt de automatisering
+onveranderd door, en verschijnt elke notificatie alleen in de GitHub
+Actions-log in plaats van in je mailbox (zie "Zonder SMTP" hieronder).
+
+### Gmail instellen
+
+Gmail is het voorbeeld dat deze README gebruikt, met een eenvoudig SMTP App
+Password — geen OAuth-flow nodig.
+
+1. Gebruik een (bij voorkeur persoonlijk) Gmail-account.
+2. Schakel tweestapsverificatie in op dat account, als dat nog niet aanstaat.
+3. Maak een **App Password** aan via
+   [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+4. Gebruik dit App Password als `SMTP_PASSWORD` — **nooit** je normale
+   Gmail-wachtwoord.
+5. Gebruik `smtp.gmail.com` als `SMTP_HOST` en `587` als `SMTP_PORT`.
+6. Zet `SMTP_USE_TLS` op `true` (STARTTLS; verplicht voor Gmail op poort 587).
+
+### GitHub Secrets instellen
+
+Ga naar jouw fork → **Settings** → **Secrets and variables** → **Actions** →
+tab **Secrets** (Repository secrets, geen Environment secrets) → **New
+repository secret**. Maak elk van onderstaande secrets aan:
+
+| Secret | Betekenis | Gmail-voorbeeld |
+|---|---|---|
+| `SMTP_HOST` | SMTP-server | `smtp.gmail.com` |
+| `SMTP_PORT` | SMTP-poort | `587` |
+| `SMTP_USERNAME` | SMTP-gebruikersnaam | je volledige Gmail-adres |
+| `SMTP_PASSWORD` | SMTP-wachtwoord | je Google App Password |
+| `SMTP_FROM` | afzenderadres | je Gmail-adres |
+| `SMTP_USE_TLS` | STARTTLS inschakelen | `true` |
+
+Het ontvangeradres zet je **niet** als secret, maar als
+`notifications.email` in je lokale `config.yaml` (zie
+[§8](#8-hoe-maak-je-jouw-persoonlijke-configuratie)) — die waarde komt
+automatisch mee binnen de `BOOKING_CONFIG_YAML`-secret. Alleen als je geen
+`notifications.email` in `config.yaml` zet, kun je optioneel alsnog een
+`SMTP_TO`-secret toevoegen als ontvanger-fallback.
+
+Deze secrets worden in `booking.yml` alleen doorgegeven aan de stap die de
+boeking uitvoert (de enige stap die daadwerkelijk mail verstuurt) — niet aan
+de rest van de workflow, en nooit gelogd.
+
+### Andere mailproviders
+
+Gmail is hier alleen als concreet voorbeeld uitgewerkt. Elke SMTP-provider
+werkt, door simpelweg andere waarden voor dezelfde secrets in te vullen —
+bijvoorbeeld voor Outlook / Microsoft 365: `SMTP_HOST=smtp.office365.com`,
+`SMTP_PORT=587`, `SMTP_USE_TLS=true`, met je Microsoft-account en wachtwoord
+(of een app-wachtwoord, als je organisatie MFA afdwingt) als
+`SMTP_USERNAME`/`SMTP_PASSWORD`. De code zelf bevat geen Gmail-specifieke
+logica.
+
+### Zonder SMTP
+
+- SMTP is volledig optioneel.
+- De Deskbird-automatisering blijft zonder SMTP gewoon werken: boekingen zijn
+  op geen enkele manier afhankelijk van succesvolle e-mailverzending.
+- Zonder SMTP verschijnt elke notificatie alleen als logregel in de GitHub
+  Actions-run, niet als e-mail.
+- Een mislukte e-mail (verkeerde host, onbereikbare server, verkeerd
+  wachtwoord) wordt gelogd met een duidelijke oorzaak, maar laat de boeking
+  en de rest van de workflow ongemoeid — de run faalt er niet door.
+
+### Testmail versturen zonder een echte boeking
+
+Let op: een `dry_run`-run (zie
+[§13](#13-hoe-voer-je-de-eerste-dry-run-uit)) verstuurt bewust **geen**
+e-mail — die logt alleen wat er zou gebeuren, en raakt de mailserver dus niet.
+Gebruik in plaats daarvan de losse `--test-email`-optie: die stuurt één
+eenvoudige testmail via je SMTP-instellingen en doet verder **niets** anders
+— geen Deskbird-aanroep, geen boeking, geen `config.yaml` nodig.
+
+**Lokaal:**
+
+```powershell
+python -m deskbird_automation.main --test-email
+```
+
+Dit leest alleen je lokale `.env` (geen Firebase-login of `config.yaml`
+nodig) en stuurt een mail met onderwerp `Deskbird Automation - Test e-mail`
+naar het `SMTP_TO`-adres, met de tekst dat de SMTP-configuratie succesvol
+getest is. In de terminal zie je `Test e-mail succesvol verzonden naar ...`
+bij succes, of een duidelijke foutmelding (SMTP niet geconfigureerd,
+verbindingsfout, of authenticatiefout) bij een probleem — nooit een crash.
+Exitcode is `0` bij succes, `1` bij elk van die fouten.
+
+**Vanuit GitHub Actions**, zonder de reguliere boekingsworkflow te starten:
+
+**Actions** tab → workflow **Test e-mail** → **Run workflow**. Deze losse
+workflow (`.github/workflows/test-email.yml`) heeft geen schedule, draait
+dus nooit vanzelf, en roept uitsluitend `--test-email` aan met de
+`SMTP_*`-secrets — niet `BOOKING_CONFIG_YAML` of de Firebase-secrets, want
+die zijn er niet voor nodig.
 
 ## 12. Hoe activeer je GitHub Actions?
 
@@ -369,7 +460,8 @@ deskbird-automation/
 │   └── setup_auth.py        # eenmalige, lokale onboarding (browser of HAR)
 ├── tests/                    # pytest-testsuite (mockt alle netwerkaanroepen)
 ├── .github/workflows/
-│   └── booking.yml          # één generieke, dagelijkse workflow
+│   ├── booking.yml          # één generieke, dagelijkse workflow
+│   └── test-email.yml       # handmatige SMTP-testmail, geen schedule
 ├── config.example.yaml       # kopieer naar config.yaml (nooit gecommit)
 ├── state/bookings.json       # automatisch aangemaakt/bijgewerkt, door de workflow gecommit
 ├── Dockerfile                 # optioneel, alleen voor lokaal/handmatig gebruik

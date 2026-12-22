@@ -102,10 +102,26 @@ class Notifier:
             ),
         )
 
-    def _send(self, subject: str, text: str) -> None:
+    def send_test_email(self) -> bool:
+        """Send a standalone test e-mail; never touches Deskbird or bookings.
+
+        Returns whether the e-mail was actually sent (False when SMTP is
+        unconfigured, or the send itself failed) so a caller such as the CLI
+        can report success/failure without duplicating SMTP logic.
+        """
+        return self._send(
+            subject="Deskbird Automation - Test e-mail",
+            text=(
+                "Dit is een testmail van Deskbird Automation.\n\n"
+                "De SMTP-configuratie is succesvol getest. Er is geen Deskbird-boeking "
+                "of API-aanroep uitgevoerd om deze mail te versturen."
+            ),
+        )
+
+    def _send(self, subject: str, text: str) -> bool:
         if not self._smtp_config.configured:
             logger.warning("SMTP is not configured; skipping notification: %s", subject)
-            return
+            return False
 
         message = EmailMessage()
         message["Subject"] = subject
@@ -118,10 +134,25 @@ class Notifier:
 
         try:
             with smtplib.SMTP(self._smtp_config.host, self._smtp_config.port, timeout=15) as server:
-                server.starttls()
+                if self._smtp_config.use_tls:
+                    server.starttls()
                 if self._smtp_config.username:
                     server.login(self._smtp_config.username, self._smtp_config.password)
                 server.send_message(message)
             logger.info("Sent notification email: %s", subject)
-        except (smtplib.SMTPException, OSError) as exc:
-            logger.error("Failed to send notification email '%s': %s", subject, exc)
+            return True
+        except smtplib.SMTPAuthenticationError:
+            logger.error(
+                "Failed to send notification email '%s': SMTP authentication failed. "
+                "Check SMTP_USERNAME/SMTP_PASSWORD (for Gmail: use an App Password, "
+                "not your account password).",
+                subject,
+            )
+            return False
+        except (smtplib.SMTPException, OSError):
+            logger.error(
+                "Failed to send notification email '%s': could not reach or use the SMTP "
+                "server (host/port/TLS setting). Check SMTP_HOST, SMTP_PORT and SMTP_USE_TLS.",
+                subject,
+            )
+            return False
